@@ -6,7 +6,7 @@ export type SourceLanguage = 'auto' | 'en' | 'fr' | 'es' | 'ar' | 'de'
 
 export type ProcessingMode = 'keywords' | 'ai'
 
-export interface Caption { start: number; end: number; text: string }
+export interface Caption { start: number; end: number; text: string; words?: {start:number; end:number; text:string}[] }
 
 export interface Clip {
   editor_url?: string

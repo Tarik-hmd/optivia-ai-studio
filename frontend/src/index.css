@@ -92,3 +92,6 @@ html { scroll-behavior: smooth; }
 .caption-lines { width: 70%; display: grid; gap: 4px; }
 .caption-lines i { height: 4px; border-radius: 2px; background: #D4D6D8; }
 .caption-lines i:last-child { width: 65%; margin: auto; }
+
+@keyframes optivia-pop { from { transform:scale(1.25) } to { transform:scale(1) } }
+@keyframes optivia-bounce { 0% { transform:scale(.8) } 40% { transform:scale(1.2) } 100% { transform:scale(1) } }

@@ -5,15 +5,22 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from subtitle_engine import generate_srt
+from animated_captions import generate_ass
 
 router = APIRouter()
 ROOT = Path("exports").resolve()
+
+class Word(BaseModel):
+    start: float = Field(ge=0, le=60)
+    end: float = Field(gt=0, le=60)
+    text: str = Field(max_length=1000)
 
 class Caption(BaseModel):
     start: float = Field(ge=0, le=60)
     end: float = Field(gt=0, le=60)
     text: str = Field(max_length=1000)
+
+    words: list[Word] = Field(default_factory=list, max_length=1000)
 
 class Edit(BaseModel):
     start: float = Field(ge=0, le=60)
@@ -23,6 +30,8 @@ class Edit(BaseModel):
     size: int = Field(ge=12, le=32)
     position: str = Field(pattern=r"^(top|middle|bottom)$")
     bold: bool = False
+    animation: str = Field(default="none", pattern=r"^(none|karaoke|pop|bounce)$")
+    accent: str = Field(default="#facc15", pattern=r"^#[0-9a-fA-F]{6}$")
 
 def source(job, index):
     if not re.fullmatch(r"[0-9a-f]{32}", job) or not 1 <= index <= 5:
@@ -43,7 +52,7 @@ def render(job: str, index: int, edit: Edit):
         raise HTTPException(422, "Select at least 0.5 seconds")
     token = uuid4().hex
     work = path.parent
-    sub = work / f"edit_{token}.srt"
+    sub = work / f"edit_{token}.ass"
     out = work / f"edit_{token}.mp4"
     try:
         duration = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)], timeout=30))
@@ -53,16 +62,14 @@ def render(job: str, index: int, edit: Edit):
         for c in edit.captions:
             if c.end <= c.start:
                 raise HTTPException(422, "Invalid caption timing")
-            start, end = max(c.start, edit.start), min(c.end, edit.end)
-            if end > start and c.text.strip():
-                segments.append(dict(start=start-edit.start, end=end-edit.start, text=c.text.replace("\n", " ").replace("\r", " ")))
+            if any(w.end <= w.start or w.start < c.start-0.02 or w.end > c.end+0.02 for w in c.words):
+                raise HTTPException(422, "Invalid word timing")
+            if c.end > edit.start and c.start < edit.end and c.text.strip():
+                segments.append(c.model_dump())
         cmd = ["ffmpeg", "-nostdin", "-y", "-ss", str(edit.start), "-i", path.name, "-t", str(edit.end-edit.start)]
         if segments:
-            generate_srt(segments, sub)
-            color = edit.color[5:7]+edit.color[3:5]+edit.color[1:3]
-            align = {"top":8,"middle":5,"bottom":2}[edit.position]
-            style = f"FontName=Arial,FontSize={edit.size},PrimaryColour=&H00{color},OutlineColour=&H00000000,Outline=2,Alignment={align},MarginV=45,Bold={-1 if edit.bold else 0}"
-            cmd += ["-vf", f"subtitles={sub.name}:force_style='{style}'"]
+            generate_ass(segments, sub, edit)
+            cmd += ["-vf", f"ass={sub.name}"]
         cmd += ["-c:v","libx264","-preset","veryfast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",out.name]
         subprocess.run(cmd, cwd=work, check=True, timeout=600, capture_output=True)
     except (subprocess.SubprocessError, ValueError, OSError):
