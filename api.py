@@ -21,6 +21,35 @@ from fastapi import Form
 import os
 from llm_client import create_llm_client
 from openai import RateLimitError, InternalServerError
+from contextvars import ContextVar
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+from time import monotonic
+import asyncio
+from performance import transcribe_fast
+
+_job_context = ContextVar('job_context', default=None)
+_jobs = {}
+_jobs_lock = Lock()
+_executor = ThreadPoolExecutor(max_workers=1)
+
+def report(stage, progress, completed=0, total=0):
+    job = _job_context.get()
+    if job is None:
+        return
+    now = monotonic()
+    with _jobs_lock:
+        state = _jobs[job]
+        if state['stage'] != stage:
+            previous = state['stage']
+            state['timings'][previous] = round(now - state['_stage_start'], 2)
+            state['_stage_start'] = now
+        state.update(stage=stage, progress=progress, completed=completed, total=total)
+        if stage == 'exporting' and completed and total:
+            state['eta_seconds'] = round((now-state['_stage_start'])/completed*(total-completed))
+        else:
+            state['eta_seconds'] = None
+
 
 app = FastAPI()
 
@@ -29,7 +58,7 @@ def health_check():
     return {
         "status": "ok",
         "service": "Optivia AI Studio",
-        "version": "1.0.0"
+        "version": "2.1.1"
     }
 
 MAX_UPLOAD_SIZE = 500 * 1024 * 1024
@@ -212,8 +241,13 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
  
                 
 
+        report('transcribing', 15)
         # 2. Transcribe video
-        transcription = (
+        job = _job_context.get()
+        if job is not None:
+            transcription = transcribe_fast(temp_path, None if language == 'auto' else language, _jobs[job]['quality'])
+        else:
+            transcription = (
             transcribe_audio(temp_path)
             if language == "auto"
             else transcribe_audio(temp_path, language=language)
@@ -221,6 +255,7 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
 
         )
 
+        report("ranking", 55)
         # 3. Generate time windows
         windows = time_based_windows(
             transcription["segments"],
@@ -239,10 +274,11 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
         
         exported_clips = []
 
-        job_id = uuid4().hex
+        job_id = _job_context.get() or uuid4().hex
         output_dir = Path("exports") / job_id
         output_dir.mkdir(parents=True, exist_ok=True)
 
+        report("exporting", 65, 0, len(clips))
         # Export clips with subtitles
         for index, clip in enumerate(clips, start=1):
 
@@ -276,11 +312,10 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
                 output_dir / f"final_clip_{index}.mp4"
             )
 
-            add_subtitles(
-                video_path=vertical_path,
-                subtitle_path=subtitle_path,
-                output_path=final_path
-            )
+            if clip_segments and any(c['text'].strip() for c in clip_segments):
+                add_subtitles(video_path=vertical_path, subtitle_path=subtitle_path, output_path=final_path)
+            else:
+                shutil.copyfile(vertical_path, final_path)
 
             exported_clips.append({
                 **clip,
@@ -298,6 +333,8 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
             if os.path.exists(subtitle_path):
                 os.remove(subtitle_path)
 
+
+            report("exporting", 65 + round(34 * index / len(clips)), index, len(clips))
 
         # 6. Return results
         return {
@@ -453,3 +490,65 @@ def get_ai_client():
 
 from editor_api import router as editor_router
 app.include_router(editor_router)
+
+
+@app.post('/jobs', status_code=202)
+async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast')):
+    if quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
+        await file.close()
+        raise HTTPException(422, 'Invalid processing settings')
+    if not file.filename or not file.filename.lower().endswith('.mp4') or file.content_type not in ('video/mp4','application/octet-stream'):
+        await file.close()
+        raise HTTPException(400, 'Only MP4 files are accepted')
+    job = uuid4().hex
+    with _jobs_lock:
+        if sum(x['status'] in ('queued','running') for x in _jobs.values()) >= 3:
+            raise HTTPException(429, 'Processing queue is full')
+        # Keep bounded in-memory history; exported files are unaffected.
+        for key in list(_jobs):
+            if len(_jobs) < 50: break
+            if _jobs[key]['status'] in ('completed','failed'): del _jobs[key]
+        _jobs[job] = dict(status='queued', stage='uploading', progress=5, quality=quality, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
+    path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as f:
+            path = f.name
+            size = 0
+            while chunk := await file.read(1024*1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_SIZE: raise HTTPException(413, 'Video exceeds 500 MB')
+                f.write(chunk)
+        filename = file.filename
+        headers = file.headers
+        def run():
+            token = _job_context.set(job)
+            try:
+                with _jobs_lock: _jobs[job]['status'] = 'running'
+                report('validating', 10)
+                with open(path, 'rb') as source:
+                    upload = UploadFile(source, filename=filename, headers=headers)
+                    result = asyncio.run(process_video(upload, mode, language))
+                report('completed', 100)
+                with _jobs_lock: _jobs[job].update(status='completed', result=result)
+            except Exception as exc:
+                report('failed', 0)
+                with _jobs_lock: _jobs[job].update(status='failed', error=str(exc.detail) if isinstance(exc, HTTPException) else 'Processing failed')
+            finally:
+                Path(path).unlink(missing_ok=True)
+                _job_context.reset(token)
+        with _jobs_lock:
+            _jobs[job].update(stage='queued', _stage_start=monotonic())
+        _executor.submit(run)
+    except Exception:
+        if path: Path(path).unlink(missing_ok=True)
+        with _jobs_lock: _jobs.pop(job, None)
+        raise
+    finally:
+        await file.close()
+    return {'job_id':job}
+
+@app.get('/jobs/{job_id}')
+def job_status(job_id: str):
+    with _jobs_lock:
+        if job_id not in _jobs: raise HTTPException(404, 'Job not found; server may have restarted')
+        return {k:v for k,v in _jobs[job_id].items() if not k.startswith('_')}

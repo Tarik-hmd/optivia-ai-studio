@@ -34,6 +34,8 @@ import type {
   ProcessingMode,
   SourceLanguage,
   ProcessingResult,
+  Quality,
+  JobProgress,
 } from './services/api'
 
 type Page = 'Overview' | 'Projects' | 'My clips'
@@ -61,6 +63,8 @@ function App() {
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] =
     useState<ProcessingMode>('keywords')
+  const [quality, setQuality] = useState<Quality>('fast')
+  const [progress, setProgress] = useState<JobProgress | null>(null)
   const [processing, setProcessing] = useState(false)
   const [error, setError] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -143,11 +147,12 @@ function App() {
   async function generate() {
     if (!file || processing) return
 
+    setProgress(null)
     setProcessing(true)
     setError('')
 
     try {
-      const result = await processVideo(file, mode, language)
+      const result = await processVideo(file, mode, language, quality, setProgress)
 
       setProjects(previous => [
         { name: file.name, result: { ...result, transcription: { text: "", language: result.transcription.language } } },
@@ -168,7 +173,7 @@ function App() {
             : 'Unable to process your video.'
         )
       } else {
-        setError('An unexpected error occurred.')
+        setError(err instanceof Error ? err.message : 'An unexpected error occurred.')
       }
     } finally {
       setProcessing(false)
@@ -307,12 +312,10 @@ function App() {
             <div className="mb-6 flex items-center gap-4
               rounded-xl border border-steel bg-carbon p-5">
               <LoaderCircle className="animate-spin text-nardo" />
-              <div>
-                <p className="font-medium">Processing your video</p>
-                <p className="mt-1 text-xs text-muted">
-                  Transcribing, ranking and exporting clips.
-                  This may take several minutes.
-                </p>
+              <div className="flex-1">
+                <div className="flex justify-between"><p className="font-medium capitalize">{progress?.stage || 'Uploading'}</p><span>{progress?.progress ?? 0}%</span></div>
+                <div className="mt-3 h-2 rounded-full bg-steel" role="progressbar" aria-valuenow={progress?.progress ?? 0}><div className="h-2 rounded-full bg-silver transition-all" style={{width: `${progress?.progress ?? 0}%`}} /></div>
+                <p className="mt-2 text-xs text-muted">{progress?.stage === 'exporting' ? `${progress.completed ?? 0}/${progress.total ?? 0} clips · ${progress.eta_seconds == null ? 'Estimating time' : `~${progress.eta_seconds}s remaining for export`}` : 'Stage-based progress · timing varies by video'}</p>
               </div>
             </div>
           )}
@@ -443,6 +446,8 @@ function App() {
                   ))}
                 </div>
 
+                <label className="mt-5 block text-sm font-medium" htmlFor="quality">Processing speed</label>
+                <select id="quality" disabled={processing} value={quality} onChange={e => setQuality(e.target.value as Quality)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="fast">Fast — GPU with CPU fallback</option><option value="quality">High quality — CPU, beam 5</option></select>
                 <label className="mt-5 block text-sm font-medium" htmlFor="language">Source language</label>
                 <select id="language" disabled={processing} value={language} onChange={e => setLanguage(e.target.value as SourceLanguage)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm">
                   <option value="auto">Auto detect</option><option value="en">English</option><option value="fr">French</option><option value="es">Spanish</option><option value="ar">Arabic</option><option value="de">German</option>
