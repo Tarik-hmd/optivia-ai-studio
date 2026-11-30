@@ -35,6 +35,7 @@ import type {
   SourceLanguage,
   ProcessingResult,
   Quality,
+  CropMode,
   JobProgress,
 } from './services/api'
 
@@ -63,6 +64,7 @@ function App() {
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] =
     useState<ProcessingMode>('keywords')
+  const [cropMode, setCropMode] = useState<CropMode>('center')
   const [quality, setQuality] = useState<Quality>('fast')
   const [progress, setProgress] = useState<JobProgress | null>(null)
   const [processing, setProcessing] = useState(false)
@@ -152,7 +154,7 @@ function App() {
     setError('')
 
     try {
-      const result = await processVideo(file, mode, language, quality, setProgress)
+      const result = await processVideo(file, mode, language, quality, setProgress, cropMode)
 
       setProjects(previous => [
         { name: file.name, result: { ...result, transcription: { text: "", language: result.transcription.language } } },
@@ -448,6 +450,8 @@ function App() {
 
                 <label className="mt-5 block text-sm font-medium" htmlFor="quality">Processing speed</label>
                 <select id="quality" disabled={processing} value={quality} onChange={e => setQuality(e.target.value as Quality)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="fast">Fast — GPU with CPU fallback</option><option value="quality">High quality — CPU, beam 5</option></select>
+                <label className="mt-5 block text-sm font-medium" htmlFor="crop-mode">Vertical framing</label>
+                <select id="crop-mode" disabled={processing} value={cropMode} onChange={e => setCropMode(e.target.value as CropMode)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="center">Center crop — fastest</option><option value="smart">Smart crop — main face</option><option value="tracking">Face tracking — dynamic framing</option></select>
                 <label className="mt-5 block text-sm font-medium" htmlFor="language">Source language</label>
                 <select id="language" disabled={processing} value={language} onChange={e => setLanguage(e.target.value as SourceLanguage)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm">
                   <option value="auto">Auto detect</option><option value="en">English</option><option value="fr">French</option><option value="es">Spanish</option><option value="ar">Arabic</option><option value="de">German</option>

@@ -165,7 +165,11 @@ async def transcribe_uploaded_audio(file: UploadFile = File(...)):
 
 
 @app.post("/process-video")
-async def process_video(file: UploadFile = File(...), mode: str = Form("keywords"), language: str= Form("auto")):
+async def process_video(file: UploadFile = File(...), mode: str = Form("keywords"), language: str= Form("auto"), crop_mode: str = Form("center")):
+
+    if crop_mode not in ("center", "smart", "tracking"):
+        await file.close()
+        raise HTTPException(422, "Invalid crop mode")
 
     if language not in ("auto", "en", "fr", "es", "ar", "de"):
         await file.close()
@@ -290,7 +294,8 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
                 video_path=temp_path,
                 start=clip["start"],
                 end=clip["end"],
-                output_path=vertical_path
+                output_path=vertical_path,
+                **({"crop_mode": crop_mode} if crop_mode != "center" else {})
             )
 
             clip_segments = get_clip_segments(
@@ -493,8 +498,8 @@ app.include_router(editor_router)
 
 
 @app.post('/jobs', status_code=202)
-async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast')):
-    if quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
+async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center')):
+    if crop_mode not in ('center','smart','tracking') or quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
         await file.close()
         raise HTTPException(422, 'Invalid processing settings')
     if not file.filename or not file.filename.lower().endswith('.mp4') or file.content_type not in ('video/mp4','application/octet-stream'):
@@ -527,7 +532,7 @@ async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'),
                 report('validating', 10)
                 with open(path, 'rb') as source:
                     upload = UploadFile(source, filename=filename, headers=headers)
-                    result = asyncio.run(process_video(upload, mode, language))
+                    result = asyncio.run(process_video(upload, mode, language, crop_mode))
                 report('completed', 100)
                 with _jobs_lock: _jobs[job].update(status='completed', result=result)
             except Exception as exc:

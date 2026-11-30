@@ -41,6 +41,7 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
+export type CropMode = 'center' | 'smart' | 'tracking'
 export type Quality = 'fast' | 'quality'
 export interface JobProgress { status: string; stage: string; progress: number; eta_seconds?: number | null; completed?: number; total?: number; timings?: Record<string, number>; result?: ProcessingResult; error?: string }
 
@@ -49,7 +50,8 @@ export async function processVideo(
   mode: ProcessingMode,
   language: SourceLanguage = 'auto',
   quality: Quality = 'fast',
-  onProgress: (progress: JobProgress) => void = () => {}
+  onProgress: (progress: JobProgress) => void = () => {},
+  cropMode: CropMode = 'center'
 ): Promise<ProcessingResult> {
   const formData = new FormData()
 
@@ -58,6 +60,7 @@ export async function processVideo(
   formData.append('language', language)
 
   formData.append('quality', quality)
+  formData.append('crop_mode', cropMode)
   const response = await axios.post<{job_id: string}>(`${API_URL}/jobs`, formData, {
     onUploadProgress: e => onProgress({status:'uploading',stage:'uploading',progress:e.total ? Math.round(5*e.loaded/e.total) : 0})
   })

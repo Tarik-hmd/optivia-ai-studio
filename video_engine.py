@@ -1,3 +1,4 @@
+from face_tracking import build_crop_filter
 
 import subprocess
 from pathlib import Path
@@ -32,7 +33,7 @@ def export_clip(video_path, start, end, output_path):
     return str(output_path)
 
 
-def export_vertical_clip(video_path, start, end, output_path):
+def export_vertical_clip(video_path, start, end, output_path, crop_mode="center"):
     duration = end - start
 
     if duration <= 0:
@@ -52,9 +53,7 @@ def export_vertical_clip(video_path, start, end, output_path):
 
         # Crop to vertical 9:16
         "-vf",
-        "scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        "setsar=1",
+        build_crop_filter(video_path, start, end, crop_mode),
 
         "-c:v", "libx264",
         "-preset", "veryfast",
