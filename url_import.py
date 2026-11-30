@@ -1,4 +1,4 @@
-from pathlib import Path
+﻿from pathlib import Path
 from urllib.parse import urlsplit
 import re
 
@@ -27,9 +27,11 @@ def download_video(url, directory, progress, limit):
         total = d.get('total_bytes') or d.get('total_bytes_estimate')
         progress(min(8, int(8 * size / total)) if total else 1)
     opts = dict(format='best[ext=mp4][height<=720]', outtmpl=str(Path(directory)/'source.%(ext)s'), noplaylist=True, max_filesize=limit, socket_timeout=20, retries=2, progress_hooks=[hook], quiet=True, no_warnings=True, cachedir=False, restrictfilenames=True)
+    opts['js_runtimes'] = {'node': {}}
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     path = Path(directory)/'source.mp4'
     if not path.is_file() or path.stat().st_size > limit:
         raise ValueError('No compatible MP4 under 500 MB was downloaded')
     return path, str(info.get('title') or 'YouTube video')[:200]
+
