@@ -26,6 +26,7 @@ import Editor from './Editor'
 import {
   checkHealth,
   processVideo,
+  processUrl,
   getClipUrl,
 } from './services/api'
 
@@ -61,6 +62,7 @@ function App() {
   const [search, setSearch] = useState('')
   const [page, setPage] = useState<Page>('Overview')
   const [online, setOnline] = useState(false)
+  const [sourceUrl, setSourceUrl] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] =
     useState<ProcessingMode>('keywords')
@@ -143,25 +145,27 @@ function App() {
       return
     }
 
+    setSourceUrl('')
     setFile(newFile)
   }
 
   async function generate() {
-    if (!file || processing) return
+    if ((!file && !sourceUrl.trim()) || processing) return
 
     setProgress(null)
     setProcessing(true)
     setError('')
 
     try {
-      const result = await processVideo(file, mode, language, quality, setProgress, cropMode)
+      const result = file ? await processVideo(file, mode, language, quality, setProgress, cropMode) : await processUrl(sourceUrl.trim(), mode, language, quality, setProgress, cropMode)
 
       setProjects(previous => [
-        { name: file.name, result: { ...result, transcription: { text: "", language: result.transcription.language } } },
+        { name: result.source_title || file?.name || 'Imported video', result: { ...result, transcription: { text: "", language: result.transcription.language } } },
         ...previous,
       ])
 
       setFile(null)
+      setSourceUrl('')
       setProjectFilter(result.job_id)
       setSearch('')
       setPage('My clips')
@@ -403,6 +407,11 @@ function App() {
                 </button>
               </div>
 
+              <div className="mt-4 rounded-xl border border-steel bg-graphite p-4">
+                <label htmlFor="source-url" className="block text-sm font-medium">Or import from YouTube</label>
+                <input id="source-url" type="url" disabled={processing} value={sourceUrl} onChange={e => {setSourceUrl(e.target.value); setFile(null)}} placeholder="https://www.youtube.com/watch?v=..." className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm" />
+                <p className="mt-2 text-xs text-muted">Only import videos you own or have permission to use. Public videos, max 500 MB.</p>
+              </div>
               {file && preview && <div className="mt-4 rounded-xl border border-steel bg-graphite p-4">
                 <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Source preview</h3><button disabled={processing} onClick={() => setFile(null)} aria-label="Remove video"><X size={18}/></button></div>
                 <video key={preview} src={preview} controls preload="metadata" className="mx-auto max-h-80 w-full rounded-lg bg-black object-contain" />
@@ -461,7 +470,7 @@ function App() {
                 </p>
 
                 <button
-                  disabled={!file || processing || !online}
+                  disabled={(!file && !sourceUrl.trim()) || processing || !online}
                   onClick={generate}
                   className="mt-6 flex w-full items-center
                     justify-center gap-2 rounded-lg bg-silver

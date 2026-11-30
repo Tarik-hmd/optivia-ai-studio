@@ -23,6 +23,7 @@ export interface Clip {
 
 export interface ProcessingResult {
   job_id: string
+  source_title?: string
   transcription: {
     text: string
     language?: string
@@ -75,4 +76,17 @@ export async function processVideo(
 
 export function getClipUrl(path: string): string {
   return `${API_URL}${path}`
+}
+
+export async function processUrl(url: string, mode: ProcessingMode, language: SourceLanguage, quality: Quality, onProgress: (progress: JobProgress) => void, cropMode: CropMode): Promise<ProcessingResult> {
+  const form = new FormData()
+  Object.entries({url, mode, language, quality, crop_mode: cropMode}).forEach(([key,value]) => form.append(key,value))
+  const response = await axios.post<{job_id:string}>(`${API_URL}/jobs/url`, form)
+  for (;;) {
+    const {data} = await axios.get<JobProgress>(`${API_URL}/jobs/${response.data.job_id}`, {timeout:15000})
+    onProgress(data)
+    if (data.status === 'completed' && data.result) return data.result
+    if (data.status === 'failed') throw new Error(data.error || 'URL import failed')
+    await new Promise(resolve => setTimeout(resolve,1000))
+  }
 }

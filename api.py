@@ -58,7 +58,7 @@ def health_check():
     return {
         "status": "ok",
         "service": "Optivia AI Studio",
-        "version": "2.1.1"
+        "version": "2.4.0"
     }
 
 MAX_UPLOAD_SIZE = 500 * 1024 * 1024
@@ -557,3 +557,44 @@ def job_status(job_id: str):
     with _jobs_lock:
         if job_id not in _jobs: raise HTTPException(404, 'Job not found; server may have restarted')
         return {k:v for k,v in _jobs[job_id].items() if not k.startswith('_')}
+
+
+@app.post('/jobs/url', status_code=202)
+def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center')):
+    from url_import import youtube_url, download_video
+    from starlette.datastructures import Headers
+    try:
+        url = youtube_url(url)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    if crop_mode not in ('center','smart','tracking') or quality not in ('fast','quality') or mode not in ('keywords','ai') or language not in ('auto','en','fr','es','ar','de'):
+        raise HTTPException(422, 'Invalid processing settings')
+    job = uuid4().hex
+    with _jobs_lock:
+        if sum(x['status'] in ('queued','running') for x in _jobs.values()) >= 3:
+            raise HTTPException(429, 'Processing queue is full')
+        for key in list(_jobs):
+            if len(_jobs) < 50: break
+            if _jobs[key]['status'] in ('completed','failed'): del _jobs[key]
+        _jobs[job] = dict(status='queued', stage='queued', progress=0, quality=quality, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
+    def run():
+        token = _job_context.set(job)
+        try:
+            with _jobs_lock: _jobs[job]['status'] = 'running'
+            report('downloading', 0)
+            with tempfile.TemporaryDirectory() as directory:
+                path, title = download_video(url, directory, lambda n: report('downloading', n), MAX_UPLOAD_SIZE)
+                report('validating', 10)
+                with path.open('rb') as source:
+                    upload = UploadFile(source, filename='source.mp4', headers=Headers({'content-type':'video/mp4'}))
+                    result = asyncio.run(process_video(upload, mode, language, crop_mode))
+                result['source_title'] = title
+            report('completed', 100)
+            with _jobs_lock: _jobs[job].update(status='completed', result=result)
+        except Exception as exc:
+            report('failed', 0)
+            with _jobs_lock: _jobs[job].update(status='failed', error=str(exc.detail) if isinstance(exc, HTTPException) else 'URL import or processing failed. Check that the video is public, available and compatible.')
+        finally:
+            _job_context.reset(token)
+    _executor.submit(run)
+    return {'job_id':job}
