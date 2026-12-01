@@ -63,7 +63,8 @@ function App() {
   const [page, setPage] = useState<Page>('Overview')
   const [online, setOnline] = useState(false)
   const [sourceUrl, setSourceUrl] = useState('')
-  const [file, setFile] = useState<File | null>(null)
+  const [source, setSource] = useState<{ file: File; preview: string } | null>(null)
+  const { file, preview } = source ?? { file: null, preview: '' }
   const [mode, setMode] =
     useState<ProcessingMode>('keywords')
   const [resolution, setResolution] = useState('original')
@@ -77,7 +78,6 @@ function App() {
   const [projects, setProjects] = useState<Project[]>(loadProjects)
   const [projectFilter, setProjectFilter] = useState('all')
   const [language, setLanguage] = useState<SourceLanguage>('auto')
-  const [preview, setPreview] = useState('')
   const [storageError, setStorageError] = useState('')
   const [selectedClip, setSelectedClip] =
     useState<Clip | null>(null)
@@ -102,18 +102,31 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let message = ''
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
-      setStorageError('')
-    } catch { setStorageError('Project history could not be saved on this device.') }
+    } catch {
+      message = 'Project history could not be saved on this device.'
+    }
+    let active = true
+    queueMicrotask(() => { if (active) setStorageError(message) })
+    return () => { active = false }
   }, [projects])
 
-  useEffect(() => {
-    if (!file) { setPreview(''); return }
-    const url = URL.createObjectURL(file)
-    setPreview(url)
-    return () => URL.revokeObjectURL(url)
-  }, [file])
+  const sourceRef = useRef<typeof source>(null)
+
+  useEffect(() => () => {
+    if (sourceRef.current) URL.revokeObjectURL(sourceRef.current.preview)
+  }, [])
+
+  function setFile(nextFile: File | null) {
+    const current = sourceRef.current
+    if ((current?.file ?? null) === nextFile) return
+    const next = nextFile ? { file: nextFile, preview: URL.createObjectURL(nextFile) } : null
+    if (current) URL.revokeObjectURL(current.preview)
+    sourceRef.current = next
+    setSource(next)
+  }
 
   function removeProject(id: string) {
     if (!window.confirm('Remove this project from your local history?')) return

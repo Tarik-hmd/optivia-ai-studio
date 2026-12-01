@@ -1,0 +1,166 @@
+{
+  "job_accepted": {
+    "job_id": "0123456789abcdef0123456789abcdef"
+  },
+  "job_queued": {
+    "status": "queued",
+    "stage": "queued",
+    "progress": 5,
+    "quality": "quality",
+    "timings": {},
+    "eta_seconds": null,
+    "completed": 0,
+    "total": 0
+  },
+  "job_completed": {
+    "status": "completed",
+    "stage": "completed",
+    "progress": 100,
+    "quality": "quality",
+    "timings": {
+      "queued": 0,
+      "validating": 0,
+      "transcribing": 0,
+      "exporting": 0,
+      "ranking": 0
+    },
+    "eta_seconds": null,
+    "completed": 0,
+    "total": 0,
+    "result": {
+      "job_id": "0123456789abcdef0123456789abcdef",
+      "transcription": {
+        "status": "completed",
+        "language": "en",
+        "text": "A sample caption.",
+        "segments": [
+          {
+            "start": 2,
+            "end": 4,
+            "text": "A sample caption."
+          }
+        ],
+        "device": "cpu",
+        "beam_size": 5
+      },
+      "clips": [
+        {
+          "start": 2,
+          "end": 4,
+          "text": "A sample caption.",
+          "duration": 2,
+          "score": 8,
+          "word_count": 3,
+          "file": "exports/0123456789abcdef0123456789abcdef/final_clip_1.mp4",
+          "editor_url": "/editor/0123456789abcdef0123456789abcdef/1/source",
+          "captions": [
+            {
+              "start": 0,
+              "end": 2,
+              "text": "A sample caption."
+            }
+          ],
+          "clip_index": 1,
+          "download_url": "/download/0123456789abcdef0123456789abcdef/final_clip_1.mp4"
+        }
+      ]
+    }
+  },
+  "url_job_completed": {
+    "status": "completed",
+    "stage": "completed",
+    "progress": 100,
+    "quality": "quality",
+    "timings": {
+      "queued": 0,
+      "downloading": 0,
+      "validating": 0,
+      "transcribing": 0,
+      "exporting": 0,
+      "ranking": 0
+    },
+    "eta_seconds": null,
+    "completed": 0,
+    "total": 0,
+    "result": {
+      "job_id": "0123456789abcdef0123456789abcdef",
+      "transcription": {
+        "status": "completed",
+        "language": "en",
+        "text": "A sample caption.",
+        "segments": [
+          {
+            "start": 2,
+            "end": 4,
+            "text": "A sample caption."
+          }
+        ],
+        "device": "cpu",
+        "beam_size": 5
+      },
+      "clips": [
+        {
+          "start": 2,
+          "end": 4,
+          "text": "A sample caption.",
+          "duration": 2,
+          "score": 8,
+          "word_count": 3,
+          "file": "exports/0123456789abcdef0123456789abcdef/final_clip_1.mp4",
+          "editor_url": "/editor/0123456789abcdef0123456789abcdef/1/source",
+          "captions": [
+            {
+              "start": 0,
+              "end": 2,
+              "text": "A sample caption."
+            }
+          ],
+          "clip_index": 1,
+          "download_url": "/download/0123456789abcdef0123456789abcdef/final_clip_1.mp4"
+        }
+      ],
+      "source_title": "Example video"
+    }
+  },
+  "job_failed": {
+    "status": "failed",
+    "stage": "failed",
+    "progress": 0,
+    "quality": "fast",
+    "timings": {
+      "queued": 0,
+      "validating": 0
+    },
+    "eta_seconds": null,
+    "completed": 0,
+    "total": 0,
+    "error": "Invalid or corrupted video file"
+  },
+  "job_missing": {
+    "detail": "Job not found; server may have restarted"
+  },
+  "invalid_settings": {
+    "detail": "Invalid processing settings"
+  },
+  "editor_rendered": {
+    "download_url": "/editor/0123456789abcdef0123456789abcdef/1/export/fedcba9876543210fedcba9876543210"
+  },
+  "editor_invalid_trim": {
+    "detail": "Select at least 0.5 seconds"
+  },
+  "job_exporting": {
+    "status": "running",
+    "stage": "exporting",
+    "progress": 99,
+    "quality": "quality",
+    "timings": {
+      "queued": 0,
+      "validating": 0,
+      "transcribing": 0,
+      "ranking": 0
+    },
+    "eta_seconds": 0,
+    "completed": 1,
+    "total": 1
+  }
+}

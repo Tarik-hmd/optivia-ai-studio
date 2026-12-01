@@ -1,26 +1,29 @@
-.venv/
+# Python environments and caches
+.venv*/
+venv/
 __pycache__/
-*.pyc
+.pytest_cache/
+*.py[cod]
+.coverage
+htmlcov/
+
+# Local configuration and credentials
 .env
-# Generated files
-exports/
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+
+# Generated media
+/exports/
 *.mp4
 *.mp3
 *.wav
 *.srt
+*.ass
 
-# Python
-.venv/
-.venv312/
-__pycache__/
-.pytest_cache/
-*.pyc
-
-# Secrets
-.env
-.env.*
-!.env.example
-
-# Frontend
-frontend/node_modules/
-frontend/dist/
+# Frontend dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo

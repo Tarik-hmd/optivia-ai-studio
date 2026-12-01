@@ -240,7 +240,7 @@ def test_full_pipeline_with_mocks(monkeypatch, tmp_path):
         ]
     )
 
-    def fake_export(video_path, start, end, output_path):
+    def fake_export(video_path, start, end, output_path, crop_mode="center", resolution="original"):
         Path(output_path).parent.mkdir(
             parents=True, exist_ok=True
         )
@@ -539,7 +539,7 @@ def test_process_video_ai_exports_selected_clip(
         "score": 19
     }
 
-    def fake_export(video_path, start, end, output_path):
+    def fake_export(video_path, start, end, output_path, crop_mode="center", resolution="original"):
         Path(output_path).write_bytes(b"vertical video")
 
     def fake_subtitles(video_path, subtitle_path, output_path):
