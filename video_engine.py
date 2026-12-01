@@ -33,7 +33,21 @@ def export_clip(video_path, start, end, output_path):
     return str(output_path)
 
 
-def export_vertical_clip(video_path, start, end, output_path, crop_mode="center"):
+def output_dimensions(path, resolution):
+    if resolution != 'original':
+        h = int(resolution)
+        if h not in (1280, 1920, 2560, 3840):
+            raise ValueError('Invalid resolution')
+        return h * 9 // 16, h
+    data = json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height:stream_side_data=rotation','-of','json',str(path)], timeout=30))['streams'][0]
+    w,h = data['width'],data['height']
+    if any(abs(x.get('rotation',0)) % 180 == 90 for x in data.get('side_data_list',[])):
+        w,h = h,w
+    unit = max(2, min(w//9,h//16,240)//2*2)
+    return unit*9,unit*16
+
+
+def export_vertical_clip(video_path, start, end, output_path, crop_mode="center", resolution="original"):
     duration = end - start
 
     if duration <= 0:
@@ -53,13 +67,13 @@ def export_vertical_clip(video_path, start, end, output_path, crop_mode="center"
 
         # Crop to vertical 9:16
         "-vf",
-        build_crop_filter(video_path, start, end, crop_mode),
+        build_crop_filter(video_path, start, end, crop_mode, *output_dimensions(video_path, resolution)),
 
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "17",
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
+        "-c:a", "aac", "-b:a", "192k",
         "-movflags", "+faststart",
 
         str(output_path)
@@ -99,7 +113,7 @@ def add_subtitles(video_path, subtitle_path, output_path):
         "-vf", subtitle_filter,
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "18",
         "-pix_fmt", "yuv420p",
         "-c:a", "copy",
         str(output_path)

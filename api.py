@@ -61,7 +61,7 @@ def health_check():
         "version": "2.4.0"
     }
 
-MAX_UPLOAD_SIZE = 500 * 1024 * 1024
+MAX_UPLOAD_SIZE = 2048 * 1024 * 1024
 
 app.add_middleware(
     CORSMiddleware,
@@ -165,9 +165,9 @@ async def transcribe_uploaded_audio(file: UploadFile = File(...)):
 
 
 @app.post("/process-video")
-async def process_video(file: UploadFile = File(...), mode: str = Form("keywords"), language: str= Form("auto"), crop_mode: str = Form("center")):
+async def process_video(file: UploadFile = File(...), mode: str = Form("keywords"), language: str= Form("auto"), crop_mode: str = Form("center"), resolution: str = Form("original")):
 
-    if crop_mode not in ("center", "smart", "tracking"):
+    if resolution not in ("original","1280","1920","2560","3840") or crop_mode not in ("center", "smart", "tracking"):
         await file.close()
         raise HTTPException(422, "Invalid crop mode")
 
@@ -230,7 +230,7 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
                 if total_size > MAX_UPLOAD_SIZE:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"Video exceeds the 500 MB limit"
+                        detail=f"Video exceeds the 2 GB limit"
                     )
         
                 temp_file.write(chunk)
@@ -295,7 +295,7 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
                 start=clip["start"],
                 end=clip["end"],
                 output_path=vertical_path,
-                **({"crop_mode": crop_mode} if crop_mode != "center" else {})
+                crop_mode=crop_mode, resolution=resolution
             )
 
             clip_segments = get_clip_segments(
@@ -498,8 +498,8 @@ app.include_router(editor_router)
 
 
 @app.post('/jobs', status_code=202)
-async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center')):
-    if crop_mode not in ('center','smart','tracking') or quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
+async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original')):
+    if resolution not in ("original","1280","1920","2560","3840") or crop_mode not in ('center','smart','tracking') or quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
         await file.close()
         raise HTTPException(422, 'Invalid processing settings')
     if not file.filename or not file.filename.lower().endswith('.mp4') or file.content_type not in ('video/mp4','application/octet-stream'):
@@ -521,7 +521,7 @@ async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'),
             size = 0
             while chunk := await file.read(1024*1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_SIZE: raise HTTPException(413, 'Video exceeds 500 MB')
+                if size > MAX_UPLOAD_SIZE: raise HTTPException(413, 'Video exceeds 2 GB')
                 f.write(chunk)
         filename = file.filename
         headers = file.headers
@@ -532,7 +532,7 @@ async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'),
                 report('validating', 10)
                 with open(path, 'rb') as source:
                     upload = UploadFile(source, filename=filename, headers=headers)
-                    result = asyncio.run(process_video(upload, mode, language, crop_mode))
+                    result = asyncio.run(process_video(upload, mode, language, crop_mode, resolution))
                 report('completed', 100)
                 with _jobs_lock: _jobs[job].update(status='completed', result=result)
             except Exception as exc:
@@ -560,14 +560,14 @@ def job_status(job_id: str):
 
 
 @app.post('/jobs/url', status_code=202)
-def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center')):
+def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original')):
     from url_import import youtube_url, download_video
     from starlette.datastructures import Headers
     try:
         url = youtube_url(url)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    if crop_mode not in ('center','smart','tracking') or quality not in ('fast','quality') or mode not in ('keywords','ai') or language not in ('auto','en','fr','es','ar','de'):
+    if resolution not in ("original","1280","1920","2560","3840") or crop_mode not in ('center','smart','tracking') or quality not in ('fast','quality') or mode not in ('keywords','ai') or language not in ('auto','en','fr','es','ar','de'):
         raise HTTPException(422, 'Invalid processing settings')
     job = uuid4().hex
     with _jobs_lock:
@@ -587,7 +587,7 @@ def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language:
                 report('validating', 10)
                 with path.open('rb') as source:
                     upload = UploadFile(source, filename='source.mp4', headers=Headers({'content-type':'video/mp4'}))
-                    result = asyncio.run(process_video(upload, mode, language, crop_mode))
+                    result = asyncio.run(process_video(upload, mode, language, crop_mode, resolution))
                 result['source_title'] = title
             report('completed', 100)
             with _jobs_lock: _jobs[job].update(status='completed', result=result)

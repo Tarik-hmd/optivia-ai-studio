@@ -6,10 +6,10 @@ import logging
 log = logging.getLogger(__name__)
 
 
-def crop_filter(points, mode):
-    base = 'scale=1080:1920:force_original_aspect_ratio=increase,'
+def crop_filter(points, mode, width=1080, height=1920):
+    base = f'scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,'
     if not points or mode == 'center':
-        return base + 'crop=1080:1920,setsar=1'
+        return base + f'crop={width}:{height},setsar=1'
     if mode == 'smart':
         expr = f'{statistics.median(x for _, x in points):.5f}'
     else:
@@ -18,7 +18,7 @@ def crop_filter(points, mode):
             if t1 <= t0:
                 continue
             expr = f'if(lt(t,{t1:.4f}),{x0:.5f}+({x1-x0:.5f})*clip((t-{t0:.4f})/{t1-t0:.4f},0,1),{expr})'
-    return base + f"crop=1080:1920:x='clip(iw*({expr})-ow/2,0,iw-ow)':y='(ih-oh)/2',setsar=1"
+    return base + f"crop={width}:{height}:x='clip(iw*({expr})-ow/2,0,iw-ow)':y='(ih-oh)/2',setsar=1"
 
 
 def detect_track(path, start, end):
@@ -65,11 +65,11 @@ def detect_track(path, start, end):
         cap.release()
 
 
-def build_crop_filter(path, start, end, mode):
+def build_crop_filter(path, start, end, mode, width=1080, height=1920):
     if mode == 'center':
-        return crop_filter([], mode)
+        return crop_filter([], mode, width, height)
     try:
-        return crop_filter(detect_track(path,start,end), mode)
+        return crop_filter(detect_track(path,start,end), mode, width, height)
     except Exception:
         log.warning('Face detection failed; using center crop', exc_info=True)
-        return crop_filter([], 'center')
+        return crop_filter([], 'center', width, height)

@@ -66,6 +66,7 @@ function App() {
   const [file, setFile] = useState<File | null>(null)
   const [mode, setMode] =
     useState<ProcessingMode>('keywords')
+  const [resolution, setResolution] = useState('original')
   const [cropMode, setCropMode] = useState<CropMode>('center')
   const [quality, setQuality] = useState<Quality>('fast')
   const [progress, setProgress] = useState<JobProgress | null>(null)
@@ -140,8 +141,8 @@ function App() {
       return
     }
 
-    if (newFile.size > 500 * 1024 * 1024) {
-      setError('Your video exceeds the 500 MB limit.')
+    if (newFile.size > 2048 * 1024 * 1024) {
+      setError('Your video exceeds the 2 GB limit.')
       return
     }
 
@@ -157,7 +158,7 @@ function App() {
     setError('')
 
     try {
-      const result = file ? await processVideo(file, mode, language, quality, setProgress, cropMode) : await processUrl(sourceUrl.trim(), mode, language, quality, setProgress, cropMode)
+      const result = file ? await processVideo(file, mode, language, quality, setProgress, cropMode, resolution) : await processUrl(sourceUrl.trim(), mode, language, quality, setProgress, cropMode, resolution)
 
       setProjects(previous => [
         { name: result.source_title || file?.name || 'Imported video', result: { ...result, transcription: { text: "", language: result.transcription.language } } },
@@ -345,7 +346,7 @@ function App() {
                 Transform long-form content into powerful short videos.
               </p>
 
-              <div className="mb-6 flex items-center justify-between gap-3"><p className="eyebrow">01 / NEW PROJECT</p><span className="text-xs text-muted">MP4 · 500 MB max</span></div>
+              <div className="mb-6 flex items-center justify-between gap-3"><p className="eyebrow">01 / NEW PROJECT</p><span className="text-xs text-muted">MP4 · 2 GB max</span></div>
               <div className="grid items-start gap-6 xl:grid-cols-[1.25fr_1fr]">
               <div>
               {/* Upload area */}
@@ -393,7 +394,7 @@ function App() {
                 <p className="mb-6 mt-2 text-xs text-muted">
                   {file
                     ? `${(file.size / 1024 / 1024).toFixed(1)} MB`
-                    : 'Drag and drop your video · MP4 · Max 500 MB'}
+                    : 'Drag and drop your video · MP4 · Max 2 GB'}
                 </p>
 
                 <button
@@ -410,7 +411,7 @@ function App() {
               <div className="mt-4 rounded-xl border border-steel bg-graphite p-4">
                 <label htmlFor="source-url" className="block text-sm font-medium">Or import from YouTube</label>
                 <input id="source-url" type="url" disabled={processing} value={sourceUrl} onChange={e => {setSourceUrl(e.target.value); setFile(null)}} placeholder="https://www.youtube.com/watch?v=..." className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm" />
-                <p className="mt-2 text-xs text-muted">Only import videos you own or have permission to use. Public videos, max 500 MB.</p>
+                <p className="mt-2 text-xs text-muted">Only import videos you own or have permission to use. Public videos, max 2 GB.</p>
               </div>
               {file && preview && <div className="mt-4 rounded-xl border border-steel bg-graphite p-4">
                 <div className="mb-3 flex items-center justify-between"><h3 className="font-semibold">Source preview</h3><button disabled={processing} onClick={() => setFile(null)} aria-label="Remove video"><X size={18}/></button></div>
@@ -459,7 +460,7 @@ function App() {
 
                 <label className="mt-5 block text-sm font-medium" htmlFor="quality">Processing speed</label>
                 <select id="quality" disabled={processing} value={quality} onChange={e => setQuality(e.target.value as Quality)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="fast">Fast — GPU with CPU fallback</option><option value="quality">High quality — CPU, beam 5</option></select>
-                <label className="mt-5 block text-sm font-medium" htmlFor="crop-mode">Vertical framing</label>
+                <label className="mt-5 block text-sm font-medium" htmlFor="resolution">Export resolution</label><select id="resolution" disabled={processing} value={resolution} onChange={e=>setResolution(e.target.value)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="original">Original detail (no upscale)</option><option value="1280">HD 720 × 1280</option><option value="1920">Full HD 1080 × 1920</option><option value="2560">QHD 1440 × 2560</option><option value="3840">4K 2160 × 3840</option></select><p className="text-xs text-muted mt-2">Higher resolution may upscale the source and increase render time.</p><label className="mt-5 block text-sm font-medium" htmlFor="crop-mode">Vertical framing</label>
                 <select id="crop-mode" disabled={processing} value={cropMode} onChange={e => setCropMode(e.target.value as CropMode)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm"><option value="center">Center crop — fastest</option><option value="smart">Smart crop — main face</option><option value="tracking">Face tracking — dynamic framing</option></select>
                 <label className="mt-5 block text-sm font-medium" htmlFor="language">Source language</label>
                 <select id="language" disabled={processing} value={language} onChange={e => setLanguage(e.target.value as SourceLanguage)} className="mt-2 w-full rounded-lg border border-steel bg-carbon p-3 text-sm">

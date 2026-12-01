@@ -1,4 +1,4 @@
-﻿from pathlib import Path
+from pathlib import Path
 from urllib.parse import urlsplit
 import re
 
@@ -22,16 +22,18 @@ def youtube_url(value):
 def download_video(url, directory, progress, limit):
     from yt_dlp import YoutubeDL
     def hook(d):
-        size = d.get('downloaded_bytes', 0)
-        if size > limit: raise ValueError('Video exceeds 500 MB')
+        size = d.get('downloaded_bytes', 0) or 0
+        other = sum(p.stat().st_size for p in Path(directory).glob('source.*') if p.is_file() and str(p) not in (d.get('filename'), d.get('tmpfilename')))
+        if size + other > limit: raise ValueError('Video exceeds 2 GB')
+        if size > limit: raise ValueError('Video exceeds 2 GB')
         total = d.get('total_bytes') or d.get('total_bytes_estimate')
         progress(min(8, int(8 * size / total)) if total else 1)
-    opts = dict(format='best[ext=mp4][height<=720]', outtmpl=str(Path(directory)/'source.%(ext)s'), noplaylist=True, max_filesize=limit, socket_timeout=20, retries=2, progress_hooks=[hook], quiet=True, no_warnings=True, cachedir=False, restrictfilenames=True)
+    opts = dict(format='bestvideo[ext=mp4][height<=2160]+bestaudio[ext=m4a]/best[ext=mp4][height<=2160]', outtmpl=str(Path(directory)/'source.%(ext)s'), merge_output_format="mp4", noplaylist=True, max_filesize=limit, socket_timeout=20, retries=2, progress_hooks=[hook], quiet=True, no_warnings=True, cachedir=False, restrictfilenames=True)
     opts['js_runtimes'] = {'node': {}}
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
     path = Path(directory)/'source.mp4'
     if not path.is_file() or path.stat().st_size > limit:
-        raise ValueError('No compatible MP4 under 500 MB was downloaded')
+        raise ValueError('No compatible MP4 under 2 GB was downloaded')
     return path, str(info.get('title') or 'YouTube video')[:200]
 

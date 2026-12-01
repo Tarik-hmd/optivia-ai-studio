@@ -70,8 +70,8 @@ def render(job: str, index: int, edit: Edit):
         if segments:
             generate_ass(segments, sub, edit)
             cmd += ["-vf", f"ass={sub.name}"]
-        cmd += ["-c:v","libx264","-preset","veryfast","-crf","23","-pix_fmt","yuv420p","-c:a","aac","-movflags","+faststart",out.name]
-        subprocess.run(cmd, cwd=work, check=True, timeout=600, capture_output=True)
+        cmd += ["-c:v","libx264","-preset","veryfast","-crf","18","-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-movflags","+faststart",out.name]
+        subprocess.run(cmd, cwd=work, check=True, timeout=1800, capture_output=True)
     except (subprocess.SubprocessError, ValueError, OSError):
         out.unlink(missing_ok=True)
         raise HTTPException(500, "Video rendering failed")

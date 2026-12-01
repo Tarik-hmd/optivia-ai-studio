@@ -52,7 +52,7 @@ export async function processVideo(
   language: SourceLanguage = 'auto',
   quality: Quality = 'fast',
   onProgress: (progress: JobProgress) => void = () => {},
-  cropMode: CropMode = 'center'
+  cropMode: CropMode = 'center', resolution = 'original'
 ): Promise<ProcessingResult> {
   const formData = new FormData()
 
@@ -62,6 +62,7 @@ export async function processVideo(
 
   formData.append('quality', quality)
   formData.append('crop_mode', cropMode)
+  formData.append('resolution', resolution)
   const response = await axios.post<{job_id: string}>(`${API_URL}/jobs`, formData, {
     onUploadProgress: e => onProgress({status:'uploading',stage:'uploading',progress:e.total ? Math.round(5*e.loaded/e.total) : 0})
   })
@@ -78,9 +79,9 @@ export function getClipUrl(path: string): string {
   return `${API_URL}${path}`
 }
 
-export async function processUrl(url: string, mode: ProcessingMode, language: SourceLanguage, quality: Quality, onProgress: (progress: JobProgress) => void, cropMode: CropMode): Promise<ProcessingResult> {
+export async function processUrl(url: string, mode: ProcessingMode, language: SourceLanguage, quality: Quality, onProgress: (progress: JobProgress) => void, cropMode: CropMode, resolution = 'original'): Promise<ProcessingResult> {
   const form = new FormData()
-  Object.entries({url, mode, language, quality, crop_mode: cropMode}).forEach(([key,value]) => form.append(key,value))
+  Object.entries({url, mode, language, quality, crop_mode: cropMode, resolution}).forEach(([key,value]) => form.append(key,value))
   const response = await axios.post<{job_id:string}>(`${API_URL}/jobs/url`, form)
   for (;;) {
     const {data} = await axios.get<JobProgress>(`${API_URL}/jobs/${response.data.job_id}`, {timeout:15000})
