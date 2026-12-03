@@ -7,7 +7,6 @@ import {
   UploadCloud,
   ScanLine,
   ArrowUpRight,
-  Download,
   Clock,
   LoaderCircle,
   CheckCircle2,
@@ -15,19 +14,24 @@ import {
   Sparkles,
   X,
   Menu,
+  Ellipsis,
   Cpu,
   Trash2,
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import axios from 'axios'
-import Landing from './Landing'
+import { PrivateDownload, PrivateVideo } from './PrivateMedia'
 import Editor from './Editor'
+import StudioSearch from './StudioSearch'
+import { useAccountPlan } from './services/useAccountPlan'
 
 import {
   checkHealth,
+  cancelProcessing,
+  JobCancelledError,
   processVideo,
   processUrl,
-  getClipUrl,
+  api,
 } from './services/api'
 
 import type {
@@ -47,17 +51,8 @@ interface Project {
   result: ProcessingResult
 }
 
-const STORAGE_KEY = 'optivia.projects.v1'
-
-function loadProjects(): Project[] {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]')
-    return Array.isArray(value) ? value.filter(p => p && typeof p.name === 'string' && typeof p.result?.job_id === 'string' && Array.isArray(p.result?.clips)) : []
-  } catch { return [] }
-}
-
-function App() {
-  const [studio, setStudio] = useState(() => window.location.hash === '#studio')
+function App({ email, onLogout }: { email: string; onLogout: () => Promise<void> }) {
+  const plan = useAccountPlan()
   const [sort, setSort] = useState('score')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState<Page>('Overview')
@@ -72,23 +67,62 @@ function App() {
   const [quality, setQuality] = useState<Quality>('fast')
   const [progress, setProgress] = useState<JobProgress | null>(null)
   const [processing, setProcessing] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [jobNotice, setJobNotice] = useState('')
   const [error, setError] = useState('')
   const [dragging, setDragging] = useState(false)
   const [mobileMenu, setMobileMenu] = useState(false)
-  const [projects, setProjects] = useState<Project[]>(loadProjects)
+  const [projects, setProjects] = useState<Project[]>([])
   const [projectFilter, setProjectFilter] = useState('all')
   const [language, setLanguage] = useState<SourceLanguage>('auto')
   const [storageError, setStorageError] = useState('')
   const [selectedClip, setSelectedClip] =
     useState<Clip | null>(null)
 
+  const jobRequest = useRef<AbortController | null>(null)
+  const currentJob = useRef<string | null>(null)
+  const cancelOnAcceptance = useRef(false)
+
   useEffect(() => {
-    const sync = () => setStudio(window.location.hash === '#studio')
-    window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
+    const controller = new AbortController()
+    void api.get<Project[]>('/projects', { signal: controller.signal }).then(({ data }) => {
+      if (!controller.signal.aborted) {
+        setProjects(previous => [...previous, ...data.filter(item => !previous.some(existing => existing.result.job_id === item.result.job_id))])
+      }
+    }).catch(() => { if (!controller.signal.aborted) setStorageError('Could not load your account projects.') })
+    return () => {
+      controller.abort()
+      jobRequest.current?.abort()
+    }
   }, [])
 
   const inputRef = useRef<HTMLInputElement>(null)
+  const importHeading = useRef<HTMLHeadingElement>(null)
+  const pendingImportFocus = useRef(false)
+
+  useEffect(() => {
+    if (page === 'Overview' && pendingImportFocus.current) {
+      pendingImportFocus.current = false
+      importHeading.current?.focus()
+    }
+  }, [page])
+
+  function openImport() {
+    setMobileMenu(false)
+    if (page === 'Overview') {
+      importHeading.current?.focus()
+    } else {
+      pendingImportFocus.current = true
+      setPage('Overview')
+    }
+  }
+
+  function openProject(jobId: string, clip?: Clip) {
+    setProjectFilter(jobId)
+    setSearch('')
+    setPage('My clips')
+    setSelectedClip(clip ?? null)
+  }
 
   useEffect(() => {
     const refresh = async () => {
@@ -100,18 +134,6 @@ function App() {
 
     return () => clearInterval(interval)
   }, [])
-
-  useEffect(() => {
-    let message = ''
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(projects))
-    } catch {
-      message = 'Project history could not be saved on this device.'
-    }
-    let active = true
-    queueMicrotask(() => { if (active) setStorageError(message) })
-    return () => { active = false }
-  }, [projects])
 
   const sourceRef = useRef<typeof source>(null)
 
@@ -128,11 +150,16 @@ function App() {
     setSource(next)
   }
 
-  function removeProject(id: string) {
-    if (!window.confirm('Remove this project from your local history?')) return
-    setProjects(previous => previous.filter(p => p.result.job_id !== id))
-    setProjectFilter('all')
-    setSelectedClip(null)
+  async function removeProject(id: string) {
+    if (!window.confirm('Remove this project from your history?')) return
+    try {
+      await api.delete('/projects/' + id)
+      setProjects(previous => previous.filter(p => p.result.job_id !== id))
+      setProjectFilter('all')
+      setSelectedClip(null)
+    } catch {
+      setError('Could not remove the project.')
+    }
   }
 
   const visibleClips = projects.filter(p => projectFilter === 'all' || p.result.job_id === projectFilter).flatMap(p => p.result.clips).filter(c => c.text.toLowerCase().includes(search.toLowerCase())).sort((a,b) => sort === 'duration' ? b.duration-a.duration : sort === 'time' ? a.start-b.start : b.score-a.score)
@@ -163,19 +190,59 @@ function App() {
     setFile(newFile)
   }
 
+  async function requestCancellation(jobId: string, request: AbortController) {
+    try {
+      await cancelProcessing(jobId)
+    } catch (reason) {
+      if (jobRequest.current !== request || request.signal.aborted) return
+      setCancelling(false)
+      if (!axios.isAxiosError(reason) || reason.response?.status !== 409) {
+        setError('Could not cancel processing. Please try again.')
+      }
+    }
+  }
+
+  function cancelCurrentJob() {
+    const request = jobRequest.current
+    if (!request || cancelling) return
+    if (currentJob.current) {
+      setCancelling(true)
+      void requestCancellation(currentJob.current, request)
+    } else if (file && (progress?.progress ?? 0) < 5) {
+      request.abort()
+      jobRequest.current = null
+      setProcessing(false)
+      setJobNotice('Upload cancelled.')
+    } else {
+      cancelOnAcceptance.current = true
+      setCancelling(true)
+    }
+  }
+
   async function generate() {
     if ((!file && !sourceUrl.trim()) || processing) return
 
+    const request = new AbortController()
+    jobRequest.current = request
+    currentJob.current = null
+    cancelOnAcceptance.current = false
+    setCancelling(false)
+    setJobNotice('')
     setProgress(null)
+    function accepted(jobId: string) {
+      currentJob.current = jobId
+      if (cancelOnAcceptance.current) void requestCancellation(jobId, request)
+    }
     setProcessing(true)
     setError('')
 
     try {
-      const result = file ? await processVideo(file, mode, language, quality, setProgress, cropMode, resolution) : await processUrl(sourceUrl.trim(), mode, language, quality, setProgress, cropMode, resolution)
+      const result = file ? await processVideo(file, mode, language, quality, setProgress, cropMode, resolution, request.signal, accepted) : await processUrl(sourceUrl.trim(), mode, language, quality, setProgress, cropMode, resolution, request.signal, accepted)
+      if (request.signal.aborted) return
 
       setProjects(previous => [
         { name: result.source_title || file?.name || 'Imported video', result: { ...result, transcription: { text: "", language: result.transcription.language } } },
-        ...previous,
+        ...previous.filter(project => project.result.job_id !== result.job_id),
       ])
 
       setFile(null)
@@ -184,7 +251,10 @@ function App() {
       setSearch('')
       setPage('My clips')
     } catch (err) {
-      if (axios.isAxiosError(err)) {
+      if (request.signal.aborted) return
+      if (err instanceof JobCancelledError) {
+        setJobNotice(err.message)
+      } else if (axios.isAxiosError(err)) {
         const detail = err.response?.data?.detail
 
         setError(
@@ -196,7 +266,12 @@ function App() {
         setError(err instanceof Error ? err.message : 'An unexpected error occurred.')
       }
     } finally {
-      setProcessing(false)
+      if (jobRequest.current === request) {
+        jobRequest.current = null
+        currentJob.current = null
+        setProcessing(false)
+        setCancelling(false)
+      }
     }
   }
 
@@ -205,8 +280,6 @@ function App() {
     { name: 'Projects' as const, icon: FolderOpen },
     { name: 'My clips' as const, icon: Film },
   ]
-
-  if (!studio) return <Landing onStart={() => { window.location.hash = 'studio'; setStudio(true) }} />
 
   return (
     <div className="min-h-screen bg-obsidian text-offwhite">
@@ -233,10 +306,7 @@ function App() {
         </div>
 
         <button
-          onClick={() => {
-            setPage('Overview')
-            setMobileMenu(false)
-          }}
+          onClick={openImport}
           className="mb-10 flex items-center justify-center
           gap-2 rounded-lg bg-silver px-4 py-3
           text-sm font-semibold text-obsidian hover:bg-offwhite"
@@ -273,7 +343,10 @@ function App() {
         </nav>
 
         <div className="mt-auto border-t border-steel pt-5">
-          <button className="mb-5 text-xs text-nardo hover:text-offwhite" onClick={() => { window.location.hash = 'home'; setStudio(false) }}>← Back to website</button>
+          {plan && <a href="#account" className="studio-panel mb-4 flex items-center justify-between p-3 text-sm hover:bg-carbon">
+            <span>{plan === 'pro' ? 'Pro plan' : 'Free plan'}</span><ArrowUpRight size={16} aria-hidden="true" />
+          </a>}
+          <button className="mb-5 text-xs text-nardo hover:text-offwhite" onClick={() => { window.location.hash = 'home' }}>← Back to website</button>
           <div className="flex items-center gap-2 text-xs">
             <span className={`h-2 w-2 rounded-full ${
               online ? 'bg-emerald-400' : 'bg-red-400'
@@ -281,7 +354,7 @@ function App() {
             {online ? 'Engine online' : 'Engine offline'}
           </div>
           <p className="mt-3 text-[10px] tracking-widest text-muted">
-            OPTIVIA / VERSION 2.0
+            OPTIVIA / VERSION 3.0.1
           </p>
         </div>
       </aside>
@@ -307,10 +380,17 @@ function App() {
             </span>
           </div>
 
-          <span className="rounded-full border border-steel
-            px-3 py-1 text-xs text-nardo">
-            STUDIO V2
-          </span>
+          <div className="flex items-center gap-2 sm:gap-4">
+          <StudioSearch projects={projects} disabled={Boolean(selectedClip || mobileMenu)} onSelect={openProject} />
+          <details className="relative text-sm">
+            <summary className="cursor-pointer rounded-full border border-steel px-3 py-1">Account</summary>
+            <div className="absolute right-0 z-30 mt-2 w-64 space-y-3 rounded-lg border border-steel bg-graphite p-4">
+              <p className="break-all text-nardo">{email}</p>
+              <a className="block" href="#account">Account settings</a>
+              <button onClick={() => void onLogout().catch(() => setError('Could not sign out.'))}>Sign out</button>
+            </div>
+          </details>
+          </div>
         </header>
 
         <div className="mx-auto max-w-7xl p-6 lg:p-10">
@@ -328,15 +408,20 @@ function App() {
             </div>
           )}
 
+          {jobNotice && <p role="status" className="mb-4 text-sm text-nardo">{jobNotice}</p>}
           {processing && (
             <div className="mb-6 flex items-center gap-4
               rounded-xl border border-steel bg-carbon p-5">
               <LoaderCircle className="animate-spin text-nardo" />
               <div className="flex-1">
                 <div className="flex justify-between"><p className="font-medium capitalize">{progress?.stage || 'Uploading'}</p><span>{progress?.progress ?? 0}%</span></div>
-                <div className="mt-3 h-2 rounded-full bg-steel" role="progressbar" aria-valuenow={progress?.progress ?? 0}><div className="h-2 rounded-full bg-silver transition-all" style={{width: `${progress?.progress ?? 0}%`}} /></div>
+                <div className="mt-3 h-2 rounded-full bg-steel" role="progressbar" aria-label="Video processing progress" aria-valuenow={progress?.progress ?? 0}><div className="h-2 rounded-full bg-silver transition-all" style={{width: `${progress?.progress ?? 0}%`}} /></div>
                 <p className="mt-2 text-xs text-muted">{progress?.stage === 'exporting' ? `${progress.completed ?? 0}/${progress.total ?? 0} clips · ${progress.eta_seconds == null ? 'Estimating time' : `~${progress.eta_seconds}s remaining for export`}` : 'Stage-based progress · timing varies by video'}</p>
               </div>
+              <button type="button" disabled={cancelling} onClick={cancelCurrentJob}
+                className="rounded-lg border border-steel px-3 py-2 text-sm text-nardo disabled:opacity-50">
+                {cancelling ? 'Cancelling...' : 'Cancel'}
+              </button>
             </div>
           )}
 
@@ -359,7 +444,7 @@ function App() {
                 Transform long-form content into powerful short videos.
               </p>
 
-              <div className="mb-6 flex items-center justify-between gap-3"><p className="eyebrow">01 / NEW PROJECT</p><span className="text-xs text-muted">MP4 · 2 GB max</span></div>
+              <div className="mb-6 flex items-center justify-between gap-3"><h3 ref={importHeading} tabIndex={-1} className="eyebrow">01 / NEW PROJECT</h3><span className="text-xs text-muted">MP4 · 2 GB max</span></div>
               <div className="grid items-start gap-6 xl:grid-cols-[1.25fr_1fr]">
               <div>
               {/* Upload area */}
@@ -517,7 +602,34 @@ function App() {
                 ))}
               </div>
               <div className="mt-10 flex items-center justify-between"><h3 className="font-display text-xl">Recent projects</h3><button className="text-sm text-nardo" onClick={() => setPage('Projects')}>View all →</button></div>
-              <div className="mt-4 space-y-3">{projects.length === 0 && <p className="studio-panel p-6 text-sm text-muted">Your first project will appear here.</p>}{projects.slice(0,3).map(p => <button key={p.result.job_id} onClick={() => {setProjectFilter(p.result.job_id);setSearch('');setPage('My clips')}} className="studio-panel flex w-full items-center gap-4 p-4 text-left"><Film className="shrink-0 text-nardo"/><span className="min-w-0 flex-1"><span className="block truncate">{p.name}</span><span className="text-xs text-muted">{p.result.clips.length} clips · {p.result.transcription.language || 'Auto'}</span></span><ArrowUpRight size={18}/></button>)}</div>
+              <div className="mt-4 space-y-3">
+                {projects.length === 0 && <p className="studio-panel p-6 text-sm text-muted">Your first project will appear here.</p>}
+                {projects.slice(0, 3).map(project => (
+                  <div key={project.result.job_id} className="studio-panel flex items-center gap-2 p-4">
+                    <button className="flex min-w-0 flex-1 items-center gap-4 text-left" onClick={() => openProject(project.result.job_id)}>
+                      <Film className="shrink-0 text-nardo" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{project.name}</span>
+                        <span className="text-xs text-muted">{project.result.clips.length} clips ? {project.result.transcription.language || 'Auto'}</span>
+                      </span>
+                      <ArrowUpRight size={18} />
+                    </button>
+                    <details className="relative">
+                      <summary aria-label={'Actions for ' + project.name} className="cursor-pointer list-none rounded-lg p-2 text-nardo hover:bg-carbon [&::-webkit-details-marker]:hidden">
+                        <Ellipsis size={18} aria-hidden="true" />
+                      </summary>
+                      <div className="absolute right-0 z-10 mt-1 w-44 space-y-1 rounded-lg border border-steel bg-graphite p-1 text-sm">
+                        <button className="w-full rounded px-2 py-1 text-left hover:bg-carbon" onClick={() => openProject(project.result.job_id)}>View clips</button>
+                        <button className="w-full rounded px-2 py-1 text-left hover:bg-carbon" onClick={event => {
+                          const menu = event.currentTarget.closest('details')
+                          if (menu) menu.open = false
+                          void removeProject(project.result.job_id)
+                        }}>Remove from history</button>
+                      </div>
+                    </details>
+                  </div>
+                ))}
+              </div>
             </motion.div>
           )}
 
@@ -550,12 +662,12 @@ function App() {
                     </div>
 
                     <button
-                      onClick={() => { setProjectFilter(project.result.job_id); setSearch(''); setPage('My clips') }}
+                      onClick={() => openProject(project.result.job_id)}
                       aria-label="View clips"
                     >
                       <ArrowUpRight size={20} />
                     </button>
-                    <button className="ml-3 text-muted hover:text-red-300" aria-label="Remove project" onClick={() => removeProject(project.result.job_id)}><Trash2 size={18}/></button>
+                    <button className="ml-3 text-muted hover:text-red-300" aria-label={`Remove project ${project.name} from history`} onClick={() => removeProject(project.result.job_id)}><Trash2 size={18}/></button>
                   </div>
                 ))}
               </div>
@@ -588,8 +700,8 @@ function App() {
                     className="overflow-hidden rounded-xl
                       border border-steel bg-graphite"
                   >
-                    <video
-                      src={getClipUrl(clip.download_url)}
+                    <PrivateVideo
+                      path={clip.download_url}
                       controls
                       preload="metadata"
                       className="aspect-[9/16] max-h-[420px] w-full bg-black object-contain"
@@ -616,16 +728,14 @@ function App() {
                           Details
                         </button>
 
-                        <a
-                          href={getClipUrl(clip.download_url)}
-                          download
+                        <PrivateDownload
+                          path={clip.download_url}
                           className="flex flex-1 items-center justify-center
                             gap-2 rounded-lg bg-silver py-2
                             text-xs font-semibold text-obsidian"
                         >
-                          <Download size={14} />
                           Export
-                        </a>
+                        </PrivateDownload>
                       </div>
                     </div>
                   </div>
@@ -656,8 +766,8 @@ function App() {
               </button>
             </div>
 
-            <video
-              src={getClipUrl(selectedClip.download_url)}
+            <PrivateVideo
+              path={selectedClip.download_url}
               controls
               className="mx-auto max-h-[45vh] rounded-lg"
             />

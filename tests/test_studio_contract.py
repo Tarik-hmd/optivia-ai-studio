@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from conftest import OWNER
 
 import api
 import editor_api
@@ -20,8 +21,8 @@ CONTRACT_DIR = Path(__file__).resolve().parents[1] / "docs" / "api"
 
 
 @pytest.fixture
-def client():
-    with TestClient(api.app) as test_client:
+def client(auth_setup):
+    with TestClient(api.app, headers=auth_setup.headers()) as test_client:
         yield test_client
 
 
@@ -188,7 +189,8 @@ def test_original_resolution_uses_source_dimensions(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def editor_source(tmp_path, monkeypatch):
+def editor_source(tmp_path, monkeypatch, auth_setup):
+    auth_setup.store.create(OWNER, JOB_ID)
     monkeypatch.setattr(editor_api, "ROOT", tmp_path)
     monkeypatch.setattr(editor_api, "uuid4", lambda: SimpleNamespace(hex=EXPORT_TOKEN))
     job_dir = tmp_path / JOB_ID
@@ -242,14 +244,16 @@ def test_editor_render_and_download(client, editor_source, monkeypatch, response
     (JOB_ID, "final_clip_6.mp4", 400, "Invalid filename"),
     (JOB_ID, "final_clip_2.mp4", 404, "File not found"),
 ])
-def test_download_validation(client, monkeypatch, tmp_path, job, filename, status, reason):
+def test_download_validation(client, monkeypatch, tmp_path, job, filename, status, reason, auth_setup):
+    auth_setup.store.create(OWNER, JOB_ID)
     monkeypatch.setattr(api, "EXPORT_DIR", tmp_path)
     response = client.get(f"/download/{job}/{filename}")
     assert response.status_code == status
     assert response.json() == {"detail": reason}
 
 
-def test_download_approved_file(client, monkeypatch, tmp_path):
+def test_download_approved_file(client, monkeypatch, tmp_path, auth_setup):
+    auth_setup.store.create(OWNER, JOB_ID)
     monkeypatch.setattr(api, "EXPORT_DIR", tmp_path)
     directory = tmp_path / JOB_ID
     directory.mkdir()
@@ -258,3 +262,41 @@ def test_download_approved_file(client, monkeypatch, tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"] == "video/mp4"
     assert response.content == b"export"
+
+
+
+def test_cancel_queued_job_requires_ownership(client, jobs, auth_setup, monkeypatch):
+    from conftest import OTHER
+
+    assert client.post("/jobs/url", data={"url": f"https://youtu.be/{VIDEO_ID}"}).status_code == 202
+    path = f"/jobs/{JOB_ID}/cancel"
+    assert client.post(path, headers=auth_setup.headers(OTHER)).status_code == 404
+    assert client.post(path).json() == {"status": "cancelled"}
+    assert client.post(path).json() == {"status": "cancelled"}
+    monkeypatch.setattr(url_import, "download_video", Mock(side_effect=AssertionError("Cancelled job ran")))
+    jobs.pop()()
+    url_import.download_video.assert_not_called()
+    assert client.get(f"/jobs/{JOB_ID}").json()["status"] == "cancelled"
+    assert auth_setup.store.completed(OWNER, JOB_ID) is None
+
+
+def test_running_job_cancels_at_checkpoint(client, jobs, auth_setup, monkeypatch):
+    def download(url, directory, progress, limit):
+        result = client.post(f"/jobs/{JOB_ID}/cancel")
+        assert result.json() == {"status": "cancelling"}
+        progress(10)
+        pytest.fail("Processing continued past the cancellation checkpoint")
+
+    monkeypatch.setattr(url_import, "download_video", download)
+    assert client.post("/jobs/url", data={"url": f"https://youtu.be/{VIDEO_ID}"}).status_code == 202
+    jobs.pop()()
+    assert client.get(f"/jobs/{JOB_ID}").json()["status"] == "cancelled"
+    assert auth_setup.store.completed(OWNER, JOB_ID) is None
+
+
+def test_plan_only_trusts_signed_app_metadata(client, auth_setup):
+    assert client.get("/account/plan").json() == {"plan": "free"}
+    user_metadata = auth_setup.headers(user_metadata={"optivia_plan": "pro"})
+    assert client.get("/account/plan", headers=user_metadata).json() == {"plan": "free"}
+    app_metadata = auth_setup.headers(app_metadata={"optivia_plan": "pro"})
+    assert client.get("/account/plan", headers=app_metadata).json() == {"plan": "pro"}

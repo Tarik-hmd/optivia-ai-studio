@@ -37,6 +37,12 @@ pydantic==2.14.3
 pydantic_core==2.50.4
 Pygments==2.21.0
 pytest==9.2.0
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12
+psycopg[binary]==3.3.9
+tzdata==2026.6; sys_platform == "win32"
 python-multipart==0.0.33
 PyYAML==6.0.3
 requests==2.34.2

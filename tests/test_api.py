@@ -8,6 +8,13 @@ from unittest.mock import MagicMock, patch
 
 client = TestClient(app)
 
+
+@pytest.fixture(autouse=True)
+def authorize_test_client(auth_setup):
+    client.headers.update(auth_setup.headers())
+    yield
+    client.headers.pop("Authorization", None)
+
 def test_reject_invalid_extension():
     response = client.post(
         "/process-video",
@@ -19,6 +26,7 @@ def test_reject_invalid_extension():
             )
         }
     )
+    assert response.status_code == 400
 
 
 def test_reject_fake_mp4():

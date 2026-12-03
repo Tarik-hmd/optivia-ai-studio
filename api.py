@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile, File
 import tempfile
 import os
 from pydantic import BaseModel
@@ -27,11 +27,53 @@ from threading import Lock
 from time import monotonic
 import asyncio
 from performance import transcribe_fast
+from starlette.concurrency import run_in_threadpool
+from ownership import get_store, require_job
+from security import (AUDIO_LIMIT, UPLOAD_LIMIT, RequestLimits, current_user,
+                      limited_work, media_user, private_path)
 
 _job_context = ContextVar('job_context', default=None)
 _jobs = {}
 _jobs_lock = Lock()
 _executor = ThreadPoolExecutor(max_workers=1)
+
+class JobCancelled(HTTPException):
+    def __init__(self):
+        super().__init__(409, "Processing cancelled")
+
+
+def start_job(job):
+    with _jobs_lock:
+        if _jobs[job]["status"] == "cancelled":
+            return False
+        _jobs[job]["status"] = "running"
+        return True
+
+
+def finalize_job(job):
+    with _jobs_lock:
+        state = _jobs[job]
+        if state.get("_cancel_requested"):
+            raise JobCancelled()
+        state["_finishing"] = True
+
+
+def fail_job(job, error, fallback):
+    with _jobs_lock:
+        state = _jobs[job]
+        cancelled = state.get("_cancel_requested", False)
+        if not cancelled:
+            now = monotonic()
+            if state["stage"] != "failed":
+                state["timings"][state["stage"]] = round(now - state["_stage_start"], 2)
+                state["_stage_start"] = now
+            state.update(status="failed", stage="failed", progress=0, completed=0, total=0,
+                         eta_seconds=None, error=str(error.detail) if isinstance(error, HTTPException) else fallback)
+            return
+    shutil.rmtree(Path("exports") / job, ignore_errors=True)
+    with _jobs_lock:
+        _jobs[job].update(status="cancelled", stage="cancelled", eta_seconds=None)
+
 
 def report(stage, progress, completed=0, total=0):
     job = _job_context.get()
@@ -40,6 +82,8 @@ def report(stage, progress, completed=0, total=0):
     now = monotonic()
     with _jobs_lock:
         state = _jobs[job]
+        if state.get("_cancel_requested"):
+            raise JobCancelled()
         if state['stage'] != stage:
             previous = state['stage']
             state['timings'][previous] = round(now - state['_stage_start'], 2)
@@ -61,15 +105,21 @@ def health_check():
         "version": "2.4.0"
     }
 
-MAX_UPLOAD_SIZE = 2048 * 1024 * 1024
+MAX_UPLOAD_SIZE = UPLOAD_LIMIT
 
+origins = [origin.strip() for origin in os.getenv("OPTIVIA_CORS_ORIGINS", "http://localhost:5173").split(",")
+           if origin.strip()]
+if any(not origin.startswith(("https://", "http://localhost:", "http://127.0.0.1:"))
+       or "*" in origin or origin.endswith("/") for origin in origins):
+    raise RuntimeError("Configure explicit Optivia CORS origins")
+app.add_middleware(RequestLimits)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=origins,
     allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Range"],
+    expose_headers=["Content-Range", "Accept-Ranges"],
 )
 class TranscriptRequest(BaseModel):
     text: str
@@ -77,7 +127,8 @@ class TranscriptRequest(BaseModel):
     max_words: int = 25
 
 @app.post("/analyze")
-def analyze(request: TranscriptRequest):
+def analyze(request: TranscriptRequest, user: str = Depends(current_user)):
+    limited_work(user)
 
     if request.min_words < 1:
         raise HTTPException(
@@ -103,35 +154,68 @@ def analyze(request: TranscriptRequest):
 
     return results
 
-@app.post("/transcribe")
-def transcribe(file_path: str):
-    results = transcribe_audio(file_path)
-    return results
+@app.post("/transcribe", status_code=410)
+def transcribe(file_path: str, user: str = Depends(current_user)):
+    raise HTTPException(410, "Server paths are no longer accepted; upload audio instead")
+
+def safe_upload_name(name):
+    return bool(name and len(name) <= 255 and name.strip() == name
+                and all(char not in '/\\\\:' and ord(char) >= 32 and ord(char) != 127 for char in name))
+
+
+async def stream_audio(file, output=None):
+    supported = {
+        ".mp3": {"audio/mpeg", "audio/mp3"},
+        ".wav": {"audio/wav", "audio/x-wav", "audio/wave"},
+        ".m4a": {"audio/mp4", "audio/x-m4a", "video/mp4"},
+    }
+    extension = Path(file.filename or "").suffix.lower()
+    if not safe_upload_name(file.filename) or extension not in supported or file.content_type not in (
+        supported.get(extension, set()) | {"application/octet-stream"}
+    ):
+        raise HTTPException(400, "Upload an MP3, WAV or M4A audio file")
+    first = await file.read(16)
+    valid = {
+        ".mp3": first.startswith(b"ID3") or len(first) >= 2 and first[0] == 255 and first[1] & 224 == 224,
+        ".wav": first.startswith((b"RIFF", b"RF64")) and first[8:12] == b"WAVE",
+        ".m4a": first[4:8] == b"ftyp",
+    }
+    if not valid[extension]:
+        raise HTTPException(400, "Invalid audio format")
+    size = 0
+    chunk = first
+    while chunk:
+        size += len(chunk)
+        if size > AUDIO_LIMIT:
+            raise HTTPException(413, "Audio exceeds the allowed size")
+        if output is not None:
+            await run_in_threadpool(output.write, chunk)
+        chunk = await file.read(1024 * 1024)
+    return size
+
 
 @app.post("/upload")
-async def upload_audio(file: UploadFile = File(...)):
-    content = await file.read()
-
-    return {
-        "filename": file.filename,
-        "content_type": file.content_type,
-        "size_bytes": len(content)
-    }
+async def upload_audio(file: UploadFile = File(...), user: str = Depends(current_user)):
+    limited_work(user)
+    try:
+        size = await stream_audio(file)
+        return {"filename": file.filename, "content_type": file.content_type, "size_bytes": size}
+    finally:
+        await file.close()
 
 @app.post("/transcribe-audio")
-async def transcribe_uploaded_audio(file: UploadFile = File(...)):
+async def transcribe_uploaded_audio(file: UploadFile = File(...), user: str = Depends(current_user)):
+    limited_work(user)
     temp_path = None
 
     try:
         with tempfile.NamedTemporaryFile(
             delete=False,
-            suffix=".mp3"
         ) as temp_file:
             temp_path = temp_file.name
-            content = await file.read()
-            temp_file.write(content)
+            await stream_audio(file, temp_file)
 
-        transcription = transcribe_audio(temp_path)
+        transcription = await run_in_threadpool(transcribe_audio, temp_path)
 
         analysis = analyze_transcript(
             transcription["text"]
@@ -165,6 +249,18 @@ async def transcribe_uploaded_audio(file: UploadFile = File(...)):
 
 
 @app.post("/process-video")
+async def legacy_process_video(file: UploadFile = File(...), mode: str = Form("keywords"),
+                               language: str = Form("auto"), crop_mode: str = Form("center"),
+                               resolution: str = Form("original"), user: str = Depends(current_user),
+                               store=Depends(get_store)):
+    limited_work(user)
+    result = await process_video(file, mode, language, crop_mode, resolution)
+    job = result["job_id"]
+    await run_in_threadpool(store.create, user, job)
+    await run_in_threadpool(store.complete, user, job, file.filename, result)
+    return result
+
+
 async def process_video(file: UploadFile = File(...), mode: str = Form("keywords"), language: str= Form("auto"), crop_mode: str = Form("center"), resolution: str = Form("original")):
 
     if resolution not in ("original","1280","1920","2560","3840") or crop_mode not in ("center", "smart", "tracking"):
@@ -200,7 +296,7 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
          detail="AI mode is not configured yet"
     )
 
-    if not file.filename or not file.filename.lower().endswith(".mp4"):
+    if not safe_upload_name(file.filename) or not file.filename.lower().endswith(".mp4"):
         await file.close()
         raise HTTPException(
             status_code=400,
@@ -230,7 +326,7 @@ async def process_video(file: UploadFile = File(...), mode: str = Form("keywords
                 if total_size > MAX_UPLOAD_SIZE:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"Video exceeds the 2 GB limit"
+                        detail="Video exceeds the allowed size"
                     )
         
                 temp_file.write(chunk)
@@ -451,7 +547,7 @@ EXPORT_DIR = Path("exports").resolve()
 
 
 @app.get("/download/{job_id}/{filename}")
-def download_clip(job_id: str, filename: str):
+def download_clip(job_id: str, filename: str, user: str = Depends(media_user), store=Depends(get_store)):
 
     if not (
         len(job_id) == 32
@@ -470,7 +566,8 @@ def download_clip(job_id: str, filename: str):
             detail="Invalid filename"
         )
 
-    file_path = EXPORT_DIR / job_id / filename
+    require_job(store, user, job_id)
+    file_path = private_path(EXPORT_DIR, job_id, filename)
 
     if not file_path.is_file():
         raise HTTPException(
@@ -481,7 +578,8 @@ def download_clip(job_id: str, filename: str):
     return FileResponse(
         path=file_path,
         media_type="video/mp4",
-        filename=filename
+        filename=filename,
+        headers={"Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer"},
     )
 
 def get_ai_client():
@@ -494,15 +592,19 @@ def get_ai_client():
 
 
 from editor_api import router as editor_router
+from account_api import router as account_router
+
 app.include_router(editor_router)
+app.include_router(account_router)
 
 
 @app.post('/jobs', status_code=202)
-async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original')):
+async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original'), user: str = Depends(current_user), store=Depends(get_store)):
+    limited_work(user)
     if resolution not in ("original","1280","1920","2560","3840") or crop_mode not in ('center','smart','tracking') or quality not in ('fast', 'quality') or mode not in ('keywords', 'ai') or language not in ('auto','en','fr','es','ar','de'):
         await file.close()
         raise HTTPException(422, 'Invalid processing settings')
-    if not file.filename or not file.filename.lower().endswith('.mp4') or file.content_type not in ('video/mp4','application/octet-stream'):
+    if not safe_upload_name(file.filename) or not file.filename.lower().endswith('.mp4') or file.content_type not in ('video/mp4','application/octet-stream'):
         await file.close()
         raise HTTPException(400, 'Only MP4 files are accepted')
     job = uuid4().hex
@@ -512,55 +614,85 @@ async def create_job(file: UploadFile = File(...), mode: str = Form('keywords'),
         # Keep bounded in-memory history; exported files are unaffected.
         for key in list(_jobs):
             if len(_jobs) < 50: break
-            if _jobs[key]['status'] in ('completed','failed'): del _jobs[key]
-        _jobs[job] = dict(status='queued', stage='uploading', progress=5, quality=quality, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
+            if _jobs[key]['status'] in ('completed','failed','cancelled') and not _jobs[key].get('_worker_pending'): del _jobs[key]
+        _jobs[job] = dict(status='queued', stage='uploading', progress=5, quality=quality, _worker_pending=True, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
     path = None
+    registered = False
     try:
+        await run_in_threadpool(store.create, user, job)
+        registered = True
         with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as f:
             path = f.name
             size = 0
             while chunk := await file.read(1024*1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_SIZE: raise HTTPException(413, 'Video exceeds 2 GB')
+                if size > MAX_UPLOAD_SIZE: raise HTTPException(413, 'Video exceeds the allowed size')
                 f.write(chunk)
         filename = file.filename
         headers = file.headers
         def run():
             token = _job_context.set(job)
             try:
-                with _jobs_lock: _jobs[job]['status'] = 'running'
+                if not start_job(job):
+                    return
                 report('validating', 10)
                 with open(path, 'rb') as source:
                     upload = UploadFile(source, filename=filename, headers=headers)
                     result = asyncio.run(process_video(upload, mode, language, crop_mode, resolution))
+                finalize_job(job)
+                store.complete(user, job, filename, result)
                 report('completed', 100)
                 with _jobs_lock: _jobs[job].update(status='completed', result=result)
             except Exception as exc:
-                report('failed', 0)
-                with _jobs_lock: _jobs[job].update(status='failed', error=str(exc.detail) if isinstance(exc, HTTPException) else 'Processing failed')
+                fail_job(job, exc, 'Processing failed')
             finally:
                 Path(path).unlink(missing_ok=True)
                 _job_context.reset(token)
+                with _jobs_lock: _jobs[job]['_worker_pending'] = False
         with _jobs_lock:
             _jobs[job].update(stage='queued', _stage_start=monotonic())
         _executor.submit(run)
     except Exception:
         if path: Path(path).unlink(missing_ok=True)
         with _jobs_lock: _jobs.pop(job, None)
+        if registered:
+            await run_in_threadpool(store.remove_unsubmitted, user, job)
         raise
     finally:
         await file.close()
     return {'job_id':job}
 
-@app.get('/jobs/{job_id}')
-def job_status(job_id: str):
+@app.post('/jobs/{job_id}/cancel')
+def cancel_job(job_id: str, user: str = Depends(current_user), store=Depends(get_store)):
+    require_job(store, user, job_id)
     with _jobs_lock:
-        if job_id not in _jobs: raise HTTPException(404, 'Job not found; server may have restarted')
-        return {k:v for k,v in _jobs[job_id].items() if not k.startswith('_')}
+        state = _jobs.get(job_id)
+        if state is None or state.get("_finishing") or state["status"] in {"completed", "failed"}:
+            raise HTTPException(409, "This job can no longer be cancelled")
+        if state["status"] == "queued":
+            state.update(status="cancelled", stage="cancelled", eta_seconds=None)
+        elif state["status"] == "running":
+            state.update(_cancel_requested=True, stage="cancelling", eta_seconds=None)
+        return {"status": "cancelled" if state["status"] == "cancelled" else "cancelling"}
+
+
+@app.get('/jobs/{job_id}')
+def job_status(job_id: str, response: Response, user: str = Depends(current_user), store=Depends(get_store)):
+    response.headers["Cache-Control"] = "private, no-store"
+    require_job(store, user, job_id)
+    with _jobs_lock:
+        if job_id in _jobs:
+            state = _jobs[job_id]
+            return {k: v.copy() if k == 'timings' else v for k, v in state.items() if not k.startswith('_')}
+    result = store.completed(user, job_id)
+    if result is None:
+        raise HTTPException(404, 'Job not found; server may have restarted')
+    return {"status": "completed", "stage": "completed", "progress": 100, "result": result}
 
 
 @app.post('/jobs/url', status_code=202)
-def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original')):
+def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language: str = Form('auto'), quality: str = Form('fast'), crop_mode: str = Form('center'), resolution: str = Form('original'), user: str = Depends(current_user), store=Depends(get_store)):
+    limited_work(user)
     from url_import import youtube_url, download_video
     from starlette.datastructures import Headers
     try:
@@ -575,12 +707,13 @@ def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language:
             raise HTTPException(429, 'Processing queue is full')
         for key in list(_jobs):
             if len(_jobs) < 50: break
-            if _jobs[key]['status'] in ('completed','failed'): del _jobs[key]
-        _jobs[job] = dict(status='queued', stage='queued', progress=0, quality=quality, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
+            if _jobs[key]['status'] in ('completed','failed','cancelled') and not _jobs[key].get('_worker_pending'): del _jobs[key]
+        _jobs[job] = dict(status='queued', stage='queued', progress=0, quality=quality, _worker_pending=True, timings={}, _stage_start=monotonic(), eta_seconds=None, completed=0, total=0)
     def run():
         token = _job_context.set(job)
         try:
-            with _jobs_lock: _jobs[job]['status'] = 'running'
+            if not start_job(job):
+                return
             report('downloading', 0)
             with tempfile.TemporaryDirectory() as directory:
                 path, title = download_video(url, directory, lambda n: report('downloading', n), MAX_UPLOAD_SIZE)
@@ -589,12 +722,24 @@ def create_url_job(url: str = Form(...), mode: str = Form('keywords'), language:
                     upload = UploadFile(source, filename='source.mp4', headers=Headers({'content-type':'video/mp4'}))
                     result = asyncio.run(process_video(upload, mode, language, crop_mode, resolution))
                 result['source_title'] = title
+            finalize_job(job)
+            store.complete(user, job, title, result)
             report('completed', 100)
             with _jobs_lock: _jobs[job].update(status='completed', result=result)
         except Exception as exc:
-            report('failed', 0)
-            with _jobs_lock: _jobs[job].update(status='failed', error=str(exc.detail) if isinstance(exc, HTTPException) else 'URL import or processing failed. Check that the video is public, available and compatible.')
+            fail_job(job, exc, 'URL import or processing failed. Check that the video is public, available and compatible.')
         finally:
             _job_context.reset(token)
-    _executor.submit(run)
+            with _jobs_lock: _jobs[job]['_worker_pending'] = False
+    registered = False
+    try:
+        store.create(user, job)
+        registered = True
+        _executor.submit(run)
+    except Exception:
+        with _jobs_lock:
+            _jobs.pop(job, None)
+        if registered:
+            store.remove_unsubmitted(user, job)
+        raise
     return {'job_id':job}

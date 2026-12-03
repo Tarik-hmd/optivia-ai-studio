@@ -78,7 +78,7 @@
         "title": "Body_create_url_job_jobs_url_post",
         "type": "object"
       },
-      "Body_process_video_process_video_post": {
+      "Body_legacy_process_video_process_video_post": {
         "properties": {
           "crop_mode": {
             "default": "center",
@@ -109,7 +109,7 @@
         "required": [
           "file"
         ],
-        "title": "Body_process_video_process_video_post",
+        "title": "Body_legacy_process_video_process_video_post",
         "type": "object"
       },
       "Body_transcribe_uploaded_audio_transcribe_audio_post": {
@@ -256,6 +256,36 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "MediaRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 160,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "MediaRequest",
+        "type": "object"
+      },
+      "ProfileEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 80,
+            "title": "Display Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "display_name"
+        ],
+        "title": "ProfileEdit",
+        "type": "object"
+      },
       "TranscriptRequest": {
         "properties": {
           "max_words": {
@@ -347,6 +377,12 @@
         "title": "Word",
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
     }
   },
   "info": {
@@ -355,6 +391,87 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/account/plan": {
+      "get": {
+        "operationId": "account_plan_account_plan_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Account Plan"
+      }
+    },
+    "/account/profile": {
+      "get": {
+        "operationId": "profile_account_profile_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Profile"
+      },
+      "patch": {
+        "operationId": "update_profile_account_profile_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Profile"
+      }
+    },
     "/analyze": {
       "post": {
         "operationId": "analyze_analyze_post",
@@ -388,6 +505,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Analyze"
       }
     },
@@ -434,6 +556,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Download Clip"
       }
     },
@@ -489,6 +616,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Download"
       }
     },
@@ -545,6 +677,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Render"
       }
     },
@@ -591,6 +728,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Preview"
       }
     },
@@ -643,6 +785,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Job"
       }
     },
@@ -679,6 +826,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Create Url Job"
       }
     },
@@ -716,17 +868,64 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Job Status"
       }
     },
-    "/process-video": {
+    "/jobs/{job_id}/cancel": {
       "post": {
-        "operationId": "process_video_process_video_post",
+        "operationId": "cancel_job_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Job"
+      }
+    },
+    "/media/ticket": {
+      "post": {
+        "operationId": "issue_media_ticket_media_ticket_post",
         "requestBody": {
           "content": {
-            "multipart/form-data": {
+            "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Body_process_video_process_video_post"
+                "$ref": "#/components/schemas/MediaRequest"
               }
             }
           },
@@ -752,23 +951,27 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Process Video"
-      }
-    },
-    "/transcribe": {
-      "post": {
-        "operationId": "transcribe_transcribe_post",
-        "parameters": [
+        "security": [
           {
-            "in": "query",
-            "name": "file_path",
-            "required": true,
-            "schema": {
-              "title": "File Path",
-              "type": "string"
-            }
+            "HTTPBearer": []
           }
         ],
+        "summary": "Issue Media Ticket"
+      }
+    },
+    "/process-video": {
+      "post": {
+        "operationId": "legacy_process_video_process_video_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_legacy_process_video_process_video_post"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -789,6 +992,111 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Legacy Process Video"
+      }
+    },
+    "/projects": {
+      "get": {
+        "operationId": "projects_projects_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Projects"
+      }
+    },
+    "/projects/{job_id}": {
+      "delete": {
+        "operationId": "hide_project_projects__job_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Hide Project"
+      }
+    },
+    "/transcribe": {
+      "post": {
+        "operationId": "transcribe_transcribe_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "file_path",
+            "required": true,
+            "schema": {
+              "title": "File Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Transcribe"
       }
     },
@@ -825,6 +1133,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Transcribe Uploaded Audio"
       }
     },
@@ -861,6 +1174,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Upload Audio"
       }
     }

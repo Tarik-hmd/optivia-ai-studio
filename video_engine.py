@@ -21,7 +21,7 @@ def export_clip(video_path, start, end, output_path):
         "ffmpeg",
         "-y",
         "-ss", str(start),
-        "-i", str(video_path),
+        "-protocol_whitelist", "file", "-i", str(video_path),
         "-t", str(duration),
         "-c:v", "libx264",
         "-c:a", "aac",
@@ -39,7 +39,7 @@ def output_dimensions(path, resolution):
         if h not in (1280, 1920, 2560, 3840):
             raise ValueError('Invalid resolution')
         return h * 9 // 16, h
-    data = json.loads(subprocess.check_output(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height:stream_side_data=rotation','-of','json',str(path)], timeout=30))['streams'][0]
+    data = json.loads(subprocess.check_output(['ffprobe','-v','error','-protocol_whitelist','file','-select_streams','v:0','-show_entries','stream=width,height:stream_side_data=rotation','-of','json',str(path)], timeout=30))['streams'][0]
     w,h = data['width'],data['height']
     if any(abs(x.get('rotation',0)) % 180 == 90 for x in data.get('side_data_list',[])):
         w,h = h,w
@@ -62,7 +62,7 @@ def export_vertical_clip(video_path, start, end, output_path, crop_mode="center"
         "ffmpeg",
         "-y",
         "-ss", str(start),
-        "-i", str(video_path),
+        "-protocol_whitelist", "file", "-i", str(video_path),
         "-t", str(duration),
 
         # Crop to vertical 9:16
@@ -109,7 +109,7 @@ def add_subtitles(video_path, subtitle_path, output_path):
     command = [
         "ffmpeg",
         "-y",
-        "-i", str(video_path),
+        "-protocol_whitelist", "file", "-i", str(video_path),
         "-vf", subtitle_filter,
         "-c:v", "libx264",
         "-preset", "veryfast",
@@ -128,6 +128,8 @@ def validate_video(video_path):
     command = [
         "ffprobe",
         "-v", "error",
+        "-protocol_whitelist", "file",
+        "-f", "mov",
         "-select_streams", "v:0",
         "-show_entries", "stream=codec_type",
         "-of", "json",
